@@ -1,0 +1,6 @@
+[submodule "backend"]
+	path = backend
+	url = git@github.com:MrMEEE/TuxTripBE.git
+[submodule "frontend"]
+	path = frontend
+	url = git@github.com:MrMEEE/TuxTripFE.git

@@ -1,0 +1,75 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: tuxtrip-builds}
+parameters:
+  - {name: BACKEND_REF, value: master}
+  - {name: FRONTEND_REF, value: master}
+objects:
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-backend}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-frontend}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-frontend-assets}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-backend}
+    spec:
+      runPolicy: Serial
+      source:
+        type: Git
+        git: {uri: "https://github.com/MrMEEE/TuxTripBE.git", ref: "${BACKEND_REF}"}
+      strategy:
+        type: Source
+        sourceStrategy:
+          from: {kind: DockerImage, name: "registry.access.redhat.com/ubi10/python-312-minimal:latest"}
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: PYTHONUNBUFFERED, value: "1"}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-backend:latest"}}
+      triggers: []
+      resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 1Gi}}
+      successfulBuildsHistoryLimit: 3
+      failedBuildsHistoryLimit: 3
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-frontend-assets}
+    spec:
+      runPolicy: Serial
+      source:
+        type: Git
+        git: {uri: "https://github.com/MrMEEE/TuxTripFE.git", ref: "${FRONTEND_REF}"}
+      strategy:
+        type: Source
+        sourceStrategy:
+          from: {kind: DockerImage, name: "registry.access.redhat.com/ubi10/nodejs-22:latest"}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-frontend-assets:latest"}}
+      triggers: []
+      resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+      successfulBuildsHistoryLimit: 3
+      failedBuildsHistoryLimit: 3
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-frontend}
+    spec:
+      runPolicy: Serial
+      source:
+        type: Git
+        git: {uri: "https://github.com/MrMEEE/TuxTripFE.git", ref: "${FRONTEND_REF}"}
+        contextDir: deploy/nginx
+        images:
+          - from: {kind: ImageStreamTag, name: "tuxtrip-frontend-assets:latest"}
+            paths:
+              - {sourcePath: /opt/app-root/src/dist/., destinationDir: deploy/nginx}
+      strategy:
+        type: Source
+        sourceStrategy:
+          from: {kind: DockerImage, name: "registry.access.redhat.com/ubi10/nginx-126:latest"}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-frontend:latest"}}
+      triggers: []
+      resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+      successfulBuildsHistoryLimit: 3
+      failedBuildsHistoryLimit: 3

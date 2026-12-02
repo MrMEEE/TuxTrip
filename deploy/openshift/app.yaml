@@ -1,0 +1,90 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: tuxtrip}
+parameters:
+  - {name: BACKEND_IMAGE, required: true}
+  - {name: FRONTEND_IMAGE, required: true}
+  - {name: ROUTE_HOST, value: tuxtrip.apps.okd.outerrim.lan}
+  - {name: STORAGE_CLASS, value: nfs-backup}
+objects:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata: {name: tuxtrip-backend}
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: "${STORAGE_CLASS}"
+      resources: {requests: {storage: 1Gi}}
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata: {name: tuxtrip}
+    data:
+      DATABASE_URL: sqlite:////data/tuxtrip.db
+      ADMIN_USERNAME: admin
+      NOMINATIM_URL: http://tuxtrip-nominatim:8080/search
+      OSRM_BASE_URL: http://tuxtrip-osrm:5000
+  - apiVersion: v1
+    kind: Service
+    metadata: {name: tuxtrip-backend}
+    spec:
+      selector: {app: tuxtrip-backend}
+      ports: [{name: http, port: 8080, targetPort: 8080}]
+  - apiVersion: v1
+    kind: Service
+    metadata: {name: tuxtrip-frontend}
+    spec:
+      selector: {app: tuxtrip-frontend}
+      ports: [{name: http, port: 8080, targetPort: 8080}]
+  - apiVersion: route.openshift.io/v1
+    kind: Route
+    metadata: {name: tuxtrip}
+    spec:
+      host: "${ROUTE_HOST}"
+      to: {kind: Service, name: tuxtrip-frontend}
+      port: {targetPort: http}
+      tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: tuxtrip-backend}
+    spec:
+      replicas: 1
+      strategy: {type: Recreate}
+      selector: {matchLabels: {app: tuxtrip-backend}}
+      template:
+        metadata: {labels: {app: tuxtrip-backend}}
+        spec:
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: backend
+              image: "${BACKEND_IMAGE}"
+              ports: [{containerPort: 8080}]
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              envFrom:
+                - {configMapRef: {name: tuxtrip}}
+              env:
+                - {name: JWT_SECRET_KEY, valueFrom: {secretKeyRef: {name: tuxtrip, key: JWT_SECRET_KEY}}}
+                - {name: ADMIN_PASSWORD, valueFrom: {secretKeyRef: {name: tuxtrip, key: ADMIN_PASSWORD}}}
+              readinessProbe: {httpGet: {path: /api/health/ready, port: 8080}, initialDelaySeconds: 5}
+              livenessProbe: {httpGet: {path: /api/health/live, port: 8080}, initialDelaySeconds: 20}
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+              volumeMounts: [{name: data, mountPath: /data}]
+          volumes: [{name: data, persistentVolumeClaim: {claimName: tuxtrip-backend}}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: tuxtrip-frontend}
+    spec:
+      replicas: 1
+      selector: {matchLabels: {app: tuxtrip-frontend}}
+      template:
+        metadata: {labels: {app: tuxtrip-frontend}}
+        spec:
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: frontend
+              image: "${FRONTEND_IMAGE}"
+              ports: [{containerPort: 8080}]
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              readinessProbe: {httpGet: {path: /health, port: 8080}, initialDelaySeconds: 3}
+              livenessProbe: {httpGet: {path: /health, port: 8080}, initialDelaySeconds: 10}
+              resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 500m, memory: 128Mi}}
