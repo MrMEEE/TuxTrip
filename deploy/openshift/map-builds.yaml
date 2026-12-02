@@ -1,0 +1,92 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: tuxtrip-map-builds}
+parameters:
+  - {name: BACKEND_REF, required: true}
+  - {name: NAMESPACE, value: tuxtrip}
+objects:
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-native-builder}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-osrm}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-nominatim-builder}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-nominatim}
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata: {name: tuxtrip-postgis}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-native-builder}
+    spec:
+      source: &gitSource
+        type: Git
+        git: {uri: "https://github.com/MrMEEE/TuxTripBE.git", ref: "${BACKEND_REF}"}
+      strategy:
+        type: Docker
+        dockerStrategy: {dockerfilePath: deploy/images/native-builder.Dockerfile}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-native-builder:latest"}}
+      triggers: []
+      runPolicy: Serial
+      resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-osrm}
+    spec:
+      source: *gitSource
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: deploy/images/osrm.Dockerfile
+          buildArgs:
+            - {name: NATIVE_IMAGE, value: "image-registry.openshift-image-registry.svc:5000/${NAMESPACE}/tuxtrip-native-builder:latest"}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-osrm:latest"}}
+      triggers: []
+      runPolicy: Serial
+      resources: {requests: {cpu: "1", memory: 2Gi}, limits: {cpu: "2", memory: 8Gi}}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-nominatim-builder}
+    spec:
+      source: *gitSource
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: deploy/images/nominatim-builder.Dockerfile
+          buildArgs:
+            - {name: NATIVE_IMAGE, value: "image-registry.openshift-image-registry.svc:5000/${NAMESPACE}/tuxtrip-native-builder:latest"}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-nominatim-builder:latest"}}
+      triggers: []
+      runPolicy: Serial
+      resources: {requests: {cpu: 100m, memory: 1Gi}, limits: {cpu: "2", memory: 4Gi}}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-nominatim}
+    spec:
+      source:
+        <<: *gitSource
+        contextDir: deploy/nominatim
+      strategy:
+        type: Source
+        sourceStrategy: {from: {kind: ImageStreamTag, name: "tuxtrip-nominatim-builder:latest"}}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-nominatim:latest"}}
+      triggers: []
+      runPolicy: Serial
+      resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata: {name: tuxtrip-postgis}
+    spec:
+      source: *gitSource
+      strategy:
+        type: Docker
+        dockerStrategy: {dockerfilePath: deploy/images/postgis.Dockerfile}
+      output: {to: {kind: ImageStreamTag, name: "tuxtrip-postgis:latest"}}
+      triggers: []
+      runPolicy: Serial
+      resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}

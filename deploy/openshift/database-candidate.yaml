@@ -1,0 +1,60 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata: {name: tuxtrip-database-candidate}
+parameters:
+  - {name: POSTGIS_IMAGE, required: true}
+  - {name: STORAGE_CLASS, value: nfs-backup}
+objects:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata: {name: tuxtrip-nominatim-db-ubi10}
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: "${STORAGE_CLASS}"
+      resources: {requests: {storage: 40Gi}}
+  - apiVersion: v1
+    kind: Service
+    metadata: {name: tuxtrip-nominatim-db-candidate}
+    spec:
+      selector: {app: tuxtrip-nominatim-db-candidate}
+      ports: [{name: postgres, port: 5432, targetPort: 5432}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: tuxtrip-nominatim-db-candidate}
+    spec:
+      replicas: 1
+      strategy: {type: Recreate}
+      selector: {matchLabels: {app: tuxtrip-nominatim-db-candidate}}
+      template:
+        metadata: {labels: {app: tuxtrip-nominatim-db-candidate}}
+        spec:
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: postgres
+              image: "${POSTGIS_IMAGE}"
+              args: ["-c", "shared_buffers=512MB", "-c", "maintenance_work_mem=512MB", "-c", "work_mem=16MB"]
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              env:
+                - {name: POSTGRES_USER, value: nominatim}
+                - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: tuxtrip, key: NOMINATIM_PASSWORD}}}
+                - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+              ports: [{containerPort: 5432}]
+              startupProbe:
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
+                periodSeconds: 10
+                failureThreshold: 60
+              readinessProbe:
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
+                periodSeconds: 10
+              livenessProbe:
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
+                periodSeconds: 30
+                failureThreshold: 5
+              resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 4Gi}}
+              volumeMounts:
+                - {name: data, mountPath: /var/lib/postgresql/data}
+                - {name: shm, mountPath: /dev/shm}
+          volumes:
+            - {name: data, persistentVolumeClaim: {claimName: tuxtrip-nominatim-db-ubi10}}
+            - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}

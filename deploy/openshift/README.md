@@ -3,6 +3,16 @@
 All commands and resources target **tuxtrip**. No other project, current CLI
 project selection, or cluster-wide object is modified.
 
+## Upgrade status
+
+The stable frontend/backend dependency upgrades are deployed and verified.
+The map definitions below describe the UBI 10 target: OSRM 26.11 is being built
+and must pass routing/data compatibility checks before cutover. The original
+OSRM service and PostgreSQL PVC remain in use. Nominatim indexing is continuing
+in a dedicated UBI 10 Job after the original startup-probe deadline interrupted
+it; the final database migration must wait for that Job and database checks.
+Do not treat the presence of candidate images or PVCs as a completed migration.
+
 ## Components
 
 - Backend: native S2I using `registry.access.redhat.com/ubi10/python-312-minimal`.
@@ -16,12 +26,14 @@ project selection, or cluster-wide object is modified.
   [Nginx configuration](../../frontend/deploy/nginx/nginx.conf).
   Serves SPA paths and proxies `/api/` and `/routing/` internally. No Node.js
   development server is exposed.
-- OSRM: upstream `ghcr.io/project-osrm/osrm-backend:v6.0.0`, non-root.
+- OSRM: Git-pinned v26.11.0, compiled on UBI 10 using upstream's pinned
+  vcpkg dependency registry. The download init container uses the same image.
   An idempotent import Job downloads Denmark OpenStreetMap data from Geofabrik
   and runs extract, partition and customize. The server waits for the completion
-  marker on its 10 GiB PVC.
-- Nominatim: upstream `mediagis/nominatim:5.3`, using a separate
-  `postgis/postgis:16-3.5` PostgreSQL service with a 40 GiB PVC. The Nominatim
+  marker on its versioned 10 GiB PVC (`tuxtrip-osrm-26-11`).
+- Nominatim: 5.3.3, assembled with S2I on UBI 10 Python using a custom
+  osm2pgsql/native dependency builder. A separate UBI 10 PostgreSQL 16 /
+  PostGIS 3.5 service uses a 40 GiB PVC. The Nominatim
   project/import marker has its own 40 GiB PVC. First startup imports the
   Denmark PBF already downloaded by the OSRM Job. No scheduled map updates
   are configured.
@@ -34,13 +46,18 @@ project selection, or cluster-wide object is modified.
   to Nginx port 8080, including host-networked OpenShift routers.
 - Every runtime pod uses restricted non-root settings and disables service
   account token mounts. No SCC, elevated RoleBinding or ClusterRole is needed.
-  Nominatim bypasses the upstream root-only all-in-one startup and connects to
-  the external PostgreSQL service, avoiding NFS root-squash ownership failures.
+  Nominatim connects to the external PostgreSQL service, avoiding root-only
+  all-in-one startup and NFS root-squash ownership failures.
   Database setup does not enable shell tracing or log credentials.
 
-Map images are specialized upstream images, not UBI/S2I images. The backend and
-both frontend stages use UBI 10/S2I. Builder tags track Red Hat updates; deployed
-application images are resolved to immutable digests by the deployment script.
+All image bases are UBI 10. Native dependencies require Docker-strategy builds;
+the backend, both frontend stages and final Nominatim assembly use S2I.
+Signed CentOS Stream 10 and EPEL 10 repositories supplement UBI packages, with
+lower priority and core-library exclusions. CentOS uses its SHA256-certified
+official signing key; signature checking and the default crypto policy remain
+enabled. PostgreSQL/PostGIS packages come from signed PGDG EL10 repositories.
+These are custom UBI-based images, not Red Hat-supported complete stacks.
+Builder tags track updates; deployed runtime images resolve to immutable digests.
 
 ## Deploy
 
@@ -69,7 +86,7 @@ them to their repositories before deploying**. Other map parameters can be
 supplied when manually processing [maps.yaml](maps.yaml). Keep existing
 PVC storage classes unchanged on redeploy; Kubernetes cannot change them in place.
 
-All three BuildConfigs use **Git sources**, fetched directly by OKD from
+All eight BuildConfigs use **Git sources**, fetched directly by OKD from
 `https://github.com/MrMEEE/TuxTripBE.git` or
 `https://github.com/MrMEEE/TuxTripFE.git`. No source archives or local files
 are uploaded. Both repositories are publicly readable, so no GitHub SSH key
@@ -79,6 +96,42 @@ read-only source Secret before building.
 The frontend runtime fetches its Nginx configuration from the frontend Git
 repository and takes only compiled assets from the preceding Node.js image.
 Builds have no automatic triggers: rerun the script after source changes.
+Frontend dependencies use stable releases (including Vue i18n 11 rather than
+the previous v12 alpha). Dependency manifests and lockfiles live in the
+submodule repositories.
+
+## Migrating existing map data
+
+The script deliberately refuses to replace the original Debian-based database
+PVC with a UBI image. Do not mount that physical PGDATA into the new image.
+Use a logical migration instead, after the import/indexing has completed:
+
+1. Keep the existing database and `tuxtrip-nominatim-db` PVC for rollback.
+   Record the existing image digests and stop Nominatim before the final backup.
+2. Process [database-candidate.yaml](database-candidate.yaml) with the built
+   `POSTGIS_IMAGE` digest. It creates a separate internal service and a fresh
+   `tuxtrip-nominatim-db-ubi10` PVC. It does not expose a Route.
+3. Use `pg_dump -Fc` against the original `nominatim` database; retain a private
+   backup outside Git. Restore into a newly created candidate database with
+   `pg_restore --exit-on-error --no-owner`. PostgreSQL sockets in the UBI image
+   are in `/tmp`; specify `-h /tmp` for local administrative connections.
+4. Verify extension versions, table row counts, database checks and address
+   search through an isolated Nominatim candidate with
+   `NOMINATIM_DB_HOST=tuxtrip-nominatim-db-candidate`. Do not run two importers or
+   let a candidate modify the live Nominatim project volume.
+5. Scale the database candidate to zero and wait for its pod to terminate
+   before mounting its PVC in the main database deployment. Process
+   [maps.yaml](maps.yaml) with all three tested image digests. Preserve the old
+   PVC until backup and restart tests have passed. To roll back, stop the new
+   database first, then restore the old image, claim and matching probe settings.
+
+OSRM data formats can change between releases. Validate the new server against
+an isolated copy, or regenerate into a separate PVC from the retained PBF.
+Never replace or regenerate the live dataset in place. Switch image and data
+claim together only after routing checks pass; retain the old claim for rollback.
+The deployment script preserves an existing immutable import Job. To update its
+image, explicitly delete/recreate only the completed Job after confirming that
+the completion marker remains; do not delete map PVCs or remove their markers.
 
 The script generates random credentials only if Secret `tuxtrip` does not
 exist. It never rotates existing secrets or resets existing user passwords.
@@ -98,7 +151,7 @@ Secret contents or database backups.
 ```sh
 oc -n tuxtrip get builds,pods,pvc,route
 oc -n tuxtrip logs deployment/tuxtrip-backend
-oc -n tuxtrip logs job/tuxtrip-osrm-import -c import --tail=30
+oc -n tuxtrip logs job/tuxtrip-osrm-import-26-11 -c import --tail=30
 oc -n tuxtrip logs deployment/tuxtrip-nominatim --tail=30
 oc -n tuxtrip logs deployment/tuxtrip-nominatim-db --tail=30
 curl --fail https://tuxtrip.apps.okd.outerrim.lan/api/health/ready

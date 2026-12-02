@@ -4,12 +4,15 @@ metadata: {name: tuxtrip-maps}
 parameters:
   - {name: STORAGE_CLASS, value: nfs-backup}
   - {name: PBF_URL, value: "https://download.geofabrik.de/europe/denmark-latest.osm.pbf"}
-  - {name: OSRM_IMAGE, value: "ghcr.io/project-osrm/osrm-backend:v6.0.0"}
-  - {name: NOMINATIM_IMAGE, value: "docker.io/mediagis/nominatim:5.3"}
+  - {name: OSRM_IMAGE, required: true}
+  - {name: NOMINATIM_IMAGE, required: true}
+  - {name: POSTGIS_IMAGE, required: true}
+  - {name: NOMINATIM_DB_CLAIM, value: tuxtrip-nominatim-db-ubi10}
+  - {name: OSRM_DATA_CLAIM, value: tuxtrip-osrm-26-11}
 objects:
   - apiVersion: v1
     kind: PersistentVolumeClaim
-    metadata: {name: tuxtrip-osrm}
+    metadata: {name: "${OSRM_DATA_CLAIM}"}
     spec:
       accessModes: [ReadWriteOnce]
       storageClassName: "${STORAGE_CLASS}"
@@ -27,7 +30,7 @@ objects:
     automountServiceAccountToken: false
   - apiVersion: v1
     kind: PersistentVolumeClaim
-    metadata: {name: tuxtrip-nominatim-db}
+    metadata: {name: "${NOMINATIM_DB_CLAIM}"}
     spec:
       accessModes: [ReadWriteOnce]
       storageClassName: "${STORAGE_CLASS}"
@@ -52,7 +55,7 @@ objects:
           securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
           containers:
             - name: postgres
-              image: docker.io/postgis/postgis:16-3.5
+              image: "${POSTGIS_IMAGE}"
               args: ["-c", "shared_buffers=512MB", "-c", "maintenance_work_mem=512MB", "-c", "work_mem=16MB"]
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
               env:
@@ -62,14 +65,14 @@ objects:
                 - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
               ports: [{containerPort: 5432}]
               startupProbe:
-                exec: {command: [pg_isready, "-U", nominatim, "-d", postgres]}
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
                 periodSeconds: 10
                 failureThreshold: 60
               readinessProbe:
-                exec: {command: [pg_isready, "-U", nominatim, "-d", postgres]}
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
                 periodSeconds: 10
               livenessProbe:
-                exec: {command: [pg_isready, "-U", nominatim, "-d", postgres]}
+                exec: {command: [pg_isready, "-h", /tmp, "-U", nominatim, "-d", postgres]}
                 periodSeconds: 30
                 failureThreshold: 5
               resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 4Gi}}
@@ -77,11 +80,11 @@ objects:
                 - {name: data, mountPath: /var/lib/postgresql/data}
                 - {name: shm, mountPath: /dev/shm}
           volumes:
-            - {name: data, persistentVolumeClaim: {claimName: tuxtrip-nominatim-db}}
+            - {name: data, persistentVolumeClaim: {claimName: "${NOMINATIM_DB_CLAIM}"}}
             - {name: shm, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
   - apiVersion: batch/v1
     kind: Job
-    metadata: {name: tuxtrip-osrm-import}
+    metadata: {name: tuxtrip-osrm-import-26-11, labels: {tuxtrip.component: map-import}}
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 14400
@@ -93,7 +96,7 @@ objects:
           securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
           initContainers:
             - name: download
-              image: docker.io/curlimages/curl:8.17.0
+              image: "${OSRM_IMAGE}"
               command: [sh, "-ec"]
               args:
                 - |
@@ -119,7 +122,7 @@ objects:
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
               resources: {requests: {cpu: "1", memory: 2Gi}, limits: {cpu: "2", memory: 6Gi}}
               volumeMounts: [{name: data, mountPath: /data}]
-          volumes: [{name: data, persistentVolumeClaim: {claimName: tuxtrip-osrm}}]
+          volumes: [{name: data, persistentVolumeClaim: {claimName: "${OSRM_DATA_CLAIM}"}}]
   - apiVersion: v1
     kind: Service
     metadata: {name: tuxtrip-osrm}
@@ -157,7 +160,7 @@ objects:
               livenessProbe: {tcpSocket: {port: 5000}, initialDelaySeconds: 60}
               resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
               volumeMounts: [{name: data, mountPath: /data, readOnly: true}]
-          volumes: [{name: data, persistentVolumeClaim: {claimName: tuxtrip-osrm}}]
+          volumes: [{name: data, persistentVolumeClaim: {claimName: "${OSRM_DATA_CLAIM}"}}]
   - apiVersion: v1
     kind: Service
     metadata: {name: tuxtrip-nominatim}
@@ -170,7 +173,7 @@ objects:
     spec:
       replicas: 1
       strategy: {type: Recreate}
-      progressDeadlineSeconds: 14400
+      progressDeadlineSeconds: 86400
       selector: {matchLabels: {app: tuxtrip-nominatim}}
       template:
         metadata: {labels: {app: tuxtrip-nominatim}}
@@ -181,24 +184,6 @@ objects:
           containers:
             - name: nominatim
               image: "${NOMINATIM_IMAGE}"
-              command: ["/bin/bash", "-ec"]
-              args:
-                - |
-                  export NOMINATIM_DATABASE_DSN="pgsql:host=tuxtrip-nominatim-db;dbname=nominatim;user=nominatim;password=$NOMINATIM_PASSWORD"
-                  until pg_isready -h tuxtrip-nominatim-db -U nominatim -d postgres; do sleep 10; done
-                  until [ -f /maps/denmark.osrm.ready ]; do sleep 10; done
-                  mkdir -p /nominatim/project
-                  cd /nominatim/project
-                  if [ ! -f import-finished ]; then
-                    nominatim import --osm-file /maps/denmark.osm.pbf --threads 2
-                    nominatim index --threads 2
-                    nominatim admin --check-database
-                    touch import-finished
-                  fi
-                  nominatim refresh --website --functions
-                  exec gunicorn --bind :8080 --workers 2 \
-                    --worker-class uvicorn.workers.UvicornWorker \
-                    nominatim_api.server.falcon.server:run_wsgi
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
               ports: [{containerPort: 8080}]
               env:
@@ -209,7 +194,7 @@ objects:
               startupProbe:
                 httpGet: {path: "/status?format=json", port: 8080}
                 periodSeconds: 30
-                failureThreshold: 480
+                failureThreshold: 2880
                 timeoutSeconds: 10
               readinessProbe:
                 httpGet: {path: "/status?format=json", port: 8080}
@@ -226,4 +211,4 @@ objects:
                 - {name: maps, mountPath: /maps, readOnly: true}
           volumes:
             - {name: data, persistentVolumeClaim: {claimName: tuxtrip-nominatim}}
-            - {name: maps, persistentVolumeClaim: {claimName: tuxtrip-osrm}}
+            - {name: maps, persistentVolumeClaim: {claimName: "${OSRM_DATA_CLAIM}"}}
