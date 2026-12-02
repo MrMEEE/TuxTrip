@@ -163,6 +163,11 @@ The Secret is only a bootstrap value: changing it does not change an existing
 account's password. Preserve `JWT_SECRET_KEY` across releases. Do not commit
 Secret contents or database backups.
 
+To reset the existing administrator from the OKD console, open the backend pod
+terminal and run `tuxtrip user set-password`. The password is prompted for
+without echo. See the [backend documentation](../../backend/README.md) for
+resetting other users and token-expiry behavior.
+
 ## Verify and operate
 
 ```sh
