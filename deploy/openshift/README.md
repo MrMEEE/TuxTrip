@@ -9,10 +9,17 @@ The stable frontend/backend dependency upgrades are deployed and verified.
 OSRM 26.11 is deployed on UBI 10 with a separately generated Denmark dataset.
 Candidate routing, authenticated backend geometry and restart/persistence
 checks passed. The original OSRM PVC remains available for rollback.
-The database definitions below remain the UBI 10 target: Nominatim indexing
-completed successfully in a dedicated UBI 10 Job; a private logical backup is
-being restored into the isolated UBI database before candidate API checks.
-Do not treat the presence of candidate images or PVCs as a completed migration.
+Nominatim and PostgreSQL/PostGIS are also deployed on UBI 10. Logical migration
+preserved 3,538,135 places, 2,536,103 search entries and 366,105 words; schema,
+index validity, Danish address searches and database/API restart checks passed.
+All five runtime deployments are ready under `restricted-v2`.
+Original map, database and project PVCs and private logical backups are retained
+for rollback. No candidate workloads remain.
+
+The optional Wikipedia/Wikidata importance dataset is not imported; Nominatim
+reports a ranking-quality warning, not a database integrity failure. Local
+HTTPS smoke tests used `curl --insecure` because the OKD ingress CA is not
+trusted on this workstation; browser checks used a temporary local port-forward.
 
 ## Components
 
@@ -33,8 +40,8 @@ Do not treat the presence of candidate images or PVCs as a completed migration.
   and runs extract, partition and customize. The server waits for the completion
   marker on its versioned 10 GiB PVC (`tuxtrip-osrm-26-11`).
 - Nominatim: 5.3.3, assembled with S2I on UBI 10 Python using a custom
-  osm2pgsql/native dependency builder. A separate UBI 10 PostgreSQL 16 /
-  PostGIS 3.5 service uses a 40 GiB PVC. The Nominatim
+  osm2pgsql/native dependency builder. A separate UBI 10 PostgreSQL 16.16 /
+  PostGIS 3.5.7 service uses a 40 GiB PVC. The Nominatim
   project/import marker has its own 40 GiB PVC (`tuxtrip-nominatim-ubi10`).
   First startup imports the
   Denmark PBF already downloaded by the OSRM Job. No scheduled map updates
@@ -112,11 +119,15 @@ Use a logical migration instead, after the import/indexing has completed:
    Record the existing image digests and stop Nominatim before the final backup.
 2. Process [database-candidate.yaml](database-candidate.yaml) with the built
    `POSTGIS_IMAGE` digest. It creates a separate internal service and a fresh
-   `tuxtrip-nominatim-db-ubi10` PVC. It does not expose a Route.
+   `tuxtrip-nominatim-db-ubi10` PVC. It does not expose a Route. This is a
+   one-time migration template: do not reapply it after promotion while the
+   main database mounts that PVC.
 3. Use `pg_dump -Fc` against the original `nominatim` database; retain a private
    backup outside Git. Restore into a newly created candidate database with
    `pg_restore --exit-on-error --no-owner`. PostgreSQL sockets in the UBI image
    are in `/tmp`; specify `-h /tmp` for local administrative connections.
+   Transfer the archive separately from running restore, and wait for the
+   restore processes to finish before checking row counts.
 4. Verify extension versions, table row counts, database checks and address
    search through an isolated Nominatim candidate with
    `NOMINATIM_DB_HOST=tuxtrip-nominatim-db-candidate`. Copy the completed
@@ -127,7 +138,9 @@ Use a logical migration instead, after the import/indexing has completed:
    before mounting its PVC in the main database deployment. Process
    [maps.yaml](maps.yaml) with all three tested image digests. Preserve the old
    PVC until backup and restart tests have passed. To roll back, stop the new
-   database first, then restore the old image, claim and matching probe settings.
+   database first, then restore the previous deployment template with its old
+   image, claim, entrypoint and probe settings. Merely swapping a Debian image
+   into the UBI template does not restore its startup/socket configuration.
 
 OSRM data formats can change between releases. Validate the new server against
 an isolated copy, or regenerate into a separate PVC from the retained PBF.
