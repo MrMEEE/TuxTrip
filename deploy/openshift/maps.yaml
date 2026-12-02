@@ -8,6 +8,7 @@ parameters:
   - {name: NOMINATIM_IMAGE, required: true}
   - {name: POSTGIS_IMAGE, required: true}
   - {name: NOMINATIM_DB_CLAIM, value: tuxtrip-nominatim-db-ubi10}
+  - {name: NOMINATIM_PROJECT_CLAIM, value: tuxtrip-nominatim-ubi10}
   - {name: OSRM_DATA_CLAIM, value: tuxtrip-osrm-26-11}
 objects:
   - apiVersion: v1
@@ -19,7 +20,7 @@ objects:
       resources: {requests: {storage: 10Gi}}
   - apiVersion: v1
     kind: PersistentVolumeClaim
-    metadata: {name: tuxtrip-nominatim}
+    metadata: {name: "${NOMINATIM_PROJECT_CLAIM}"}
     spec:
       accessModes: [ReadWriteOnce]
       storageClassName: "${STORAGE_CLASS}"
@@ -210,5 +211,5 @@ objects:
                 - {name: data, mountPath: /nominatim}
                 - {name: maps, mountPath: /maps, readOnly: true}
           volumes:
-            - {name: data, persistentVolumeClaim: {claimName: tuxtrip-nominatim}}
+            - {name: data, persistentVolumeClaim: {claimName: "${NOMINATIM_PROJECT_CLAIM}"}}
             - {name: maps, persistentVolumeClaim: {claimName: "${OSRM_DATA_CLAIM}"}}

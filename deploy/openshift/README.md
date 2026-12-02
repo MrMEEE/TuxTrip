@@ -6,11 +6,11 @@ project selection, or cluster-wide object is modified.
 ## Upgrade status
 
 The stable frontend/backend dependency upgrades are deployed and verified.
-The map definitions below describe the UBI 10 target: OSRM 26.11 is being built
-and must pass routing/data compatibility checks before cutover. The original
-OSRM service and PostgreSQL PVC remain in use. Nominatim indexing is continuing
-in a dedicated UBI 10 Job after the original startup-probe deadline interrupted
-it; the final database migration must wait for that Job and database checks.
+The map definitions below describe the UBI 10 target: OSRM 26.11 has built and
+its separate routing dataset is being prepared and validated before cutover.
+The original OSRM service and PostgreSQL PVC remain in use. Nominatim indexing
+completed successfully in a dedicated UBI 10 Job; a private logical backup is
+being restored into the isolated UBI database before candidate API checks.
 Do not treat the presence of candidate images or PVCs as a completed migration.
 
 ## Components
@@ -34,7 +34,8 @@ Do not treat the presence of candidate images or PVCs as a completed migration.
 - Nominatim: 5.3.3, assembled with S2I on UBI 10 Python using a custom
   osm2pgsql/native dependency builder. A separate UBI 10 PostgreSQL 16 /
   PostGIS 3.5 service uses a 40 GiB PVC. The Nominatim
-  project/import marker has its own 40 GiB PVC. First startup imports the
+  project/import marker has its own 40 GiB PVC (`tuxtrip-nominatim-ubi10`).
+  First startup imports the
   Denmark PBF already downloaded by the OSRM Job. No scheduled map updates
   are configured.
 - The default storage class is `nfs-backup`, explicitly selected because there
@@ -117,8 +118,10 @@ Use a logical migration instead, after the import/indexing has completed:
    are in `/tmp`; specify `-h /tmp` for local administrative connections.
 4. Verify extension versions, table row counts, database checks and address
    search through an isolated Nominatim candidate with
-   `NOMINATIM_DB_HOST=tuxtrip-nominatim-db-candidate`. Do not run two importers or
-   let a candidate modify the live Nominatim project volume.
+   `NOMINATIM_DB_HOST=tuxtrip-nominatim-db-candidate`. Copy the completed
+   original project to the separate `tuxtrip-nominatim-ubi10` PVC first,
+   retaining its `project/import-finished` marker. Do not run two importers or
+   let a candidate modify the original Nominatim project volume.
 5. Scale the database candidate to zero and wait for its pod to terminate
    before mounting its PVC in the main database deployment. Process
    [maps.yaml](maps.yaml) with all three tested image digests. Preserve the old
