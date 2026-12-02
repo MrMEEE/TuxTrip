@@ -6,9 +6,10 @@ project selection, or cluster-wide object is modified.
 ## Upgrade status
 
 The stable frontend/backend dependency upgrades are deployed and verified.
-The map definitions below describe the UBI 10 target: OSRM 26.11 has built and
-its separate routing dataset is being prepared and validated before cutover.
-The original OSRM service and PostgreSQL PVC remain in use. Nominatim indexing
+OSRM 26.11 is deployed on UBI 10 with a separately generated Denmark dataset.
+Candidate routing, authenticated backend geometry and restart/persistence
+checks passed. The original OSRM PVC remains available for rollback.
+The database definitions below remain the UBI 10 target: Nominatim indexing
 completed successfully in a dedicated UBI 10 Job; a private logical backup is
 being restored into the isolated UBI database before candidate API checks.
 Do not treat the presence of candidate images or PVCs as a completed migration.
